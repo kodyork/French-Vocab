@@ -7,254 +7,227 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <div class="bg-grid" aria-hidden="true"></div>
-  <div class="bg-glow" aria-hidden="true"></div>
-
-  <main class="app-shell">
-    <!-- 画面1: イントロ -->
-    <section id="view-intro" class="view active">
-      <div class="brand-row">
-        <span class="badge-live">IRT ENGINE v3.0 · 2PL-BAYES + SDT</span>
-        <span class="brand-sub">French Diagnostic Assessment</span>
+  <div class="container">
+    <!-- ヘッダー -->
+    <header class="app-header">
+      <div class="logo">
+        <span>LEXICAL <strong>X-RAY</strong></span>
       </div>
+      <div class="header-right">
+        <a href="#methodology-section" id="link-methodology" class="nav-link">Methodology</a>
+        <span class="status-text" id="header-status">READY</span>
+      </div>
+    </header>
 
-      <header class="hero">
+    <!-- 画面1: イントロダクション -->
+    <section id="screen-intro" class="screen active">
+      <div class="hero-card">
         <p class="eyebrow">FRENCH VOCABULARY DIAGNOSTICS</p>
-        <h1>LEXICAL <span>X-RAY</span></h1>
-        <p class="hero-copy">
-          数万語のフランス語コーパスから 2PL-IRT（ベイズ事後推定）と信号検出理論（d'）で、あなたの「真の語彙サイズ」「信頼区間」「語彙の偏り」を約2分で高精度に特定します。
+        <h1>Discover your true<br><span class="accent">lexical range.</span></h1>
+        <p class="subtitle">
+          全40問の測定から、知ったかぶりや勘違いの影響を排除した真のフランス語彙サイズを95%信頼区間付きで算出します。
         </p>
-      </header>
 
-      <div class="stats-strip">
-        <div class="stat-pill">
-          <strong>3,000+</strong>
-          <span>測定対象語族・擬似語DB</span>
-        </div>
-        <div class="stat-pill">
-          <strong>2PL-IRT</strong>
-          <span>ベイズEAP + 信頼区間算出</span>
-        </div>
-        <div class="stat-pill">
-          <strong>RT + d'</strong>
-          <span>反応速度監査・抜打ち検証</span>
-        </div>
-      </div>
-
-      <div class="card intro-card">
-        <h2>診断の仕組みとルール</h2>
-        <ul class="rule-list">
-          <li>表示されるフランス語の<strong>具体的な意味がパッと言えるか</strong>で直感的に回答してください。</li>
-          <li><strong>擬似語（存在しない造語）</strong>と、途中3回の<strong>抜打ち4択意味検証</strong>で回答の純度を監査します。</li>
-          <li>所要時間は約2分（最大60問）。測定精度が収束すると早期終了します。</li>
-        </ul>
-
-        <div class="action-row">
-          <button id="btn-start" class="btn btn-primary btn-lg" type="button">診断を開始する</button>
-        </div>
-
-        <details class="methodology-accordion">
-          <summary>測定理論（2PL-IRT・信号検出理論・RT監査）について</summary>
-          <div class="methodology-content">
-            <p><strong>2PL-IRT（2パラメータ項目反応理論）:</strong> 各単語に難易度 <em>b</em> と識別力 <em>a</em> を設定し、ベイズ更新により語彙能力値 <em>θ</em> の事後分布から期待値（EAP）と95%信頼区間（±1.96×SE）を算出します。</p>
-            <p><strong>信号検出理論（SDT / d'）:</strong> フランス語の音韻・綴り規則に沿った擬似語への誤反応（虚報率）と実在語への正反応（ヒット率）から、弁別感度 <em>d'</em> と補正スコアを算出します。</p>
-            <p><strong>抜打ち4択検証 &amp; RT監査:</strong> 「知っている」と回答した単語からランダムに4択テストを出題し、反応速度（ms）とあわせて過信バイアス・反射回答リスクを評価します。</p>
-          </div>
-        </details>
+        <button id="btn-start" class="btn-primary">Start</button>
       </div>
     </section>
 
-    <!-- 画面2: テスト中 -->
-    <section id="view-test" class="view">
-      <div class="test-topbar">
-        <div class="meta-chip">
-          <span class="label">PROGRESS</span>
-          <strong id="progress-text">1 / 60</strong>
+    <!-- 画面2: PHASE 1 適応型語彙スキャン -->
+    <section id="screen-test" class="screen">
+      <div class="progress-wrapper">
+        <div class="progress-meta">
+          <span><strong class="phase-tag" id="phase-badge">PHASE 1</strong></span>
+          <span id="question-counter">01 / 40</span>
         </div>
-        <div class="meta-chip">
-          <span class="label">PHASE</span>
-          <strong id="phase-text">Calibration</strong>
-        </div>
-        <div class="meta-chip">
-          <span class="label">PRECISION</span>
-          <strong id="precision-text">±1800</strong>
+        <div class="progress-bar">
+          <div class="progress-fill" id="progress-fill"></div>
         </div>
       </div>
 
-      <div class="progress-track">
-        <div id="progress-fill" class="progress-fill"></div>
-      </div>
-
-      <!-- 通常出題カード -->
-      <div id="card-normal" class="card word-card">
+      <div class="word-stage">
         <p class="prompt-label">このフランス語の意味がわかりますか？</p>
-        <div class="word-stage">
-          <h2 id="current-word" class="target-word">améliorer</h2>
-        </div>
-        <div class="control-row">
-          <button id="btn-yes" class="btn btn-yes" type="button">
-            <span>知っている</span>
-            <kbd>→</kbd>
-          </button>
-          <button id="btn-no" class="btn btn-no" type="button">
-            <span>知らない</span>
-            <kbd>←</kbd>
-          </button>
-        </div>
-        <div class="undo-row">
-          <button id="btn-undo" class="btn-link" type="button" disabled>↩ 1つ前に戻る</button>
-          <span class="hint-text">キーボード ← / → でも回答可能</span>
-        </div>
+        <div class="target-word" id="target-word">LOADING</div>
+        <div class="timer-bar"><div class="timer-pulse" id="timer-pulse"></div></div>
       </div>
 
-      <!-- 抜打ち4択検証カード -->
-      <div id="card-verify" class="card word-card hidden">
-        <div class="verify-badge">AUDIT CHECK · 抜打ち意味検証</div>
-        <p class="prompt-label">先ほど「知っている」と回答した単語の正しい意味はどれですか？</p>
-        <div class="word-stage compact">
-          <h2 id="verify-word" class="target-word">pragmatique</h2>
-        </div>
-        <div id="verify-options" class="verify-options"></div>
+      <div class="action-buttons">
+        <button id="btn-unknown" class="btn-choice btn-no">
+          <span class="choice-main">知らない / 曖昧</span>
+          <span class="key-hint">← / A</span>
+        </button>
+        <button id="btn-know" class="btn-choice btn-yes">
+          <span class="choice-main">知っている</span>
+          <span class="key-hint">→ / D</span>
+        </button>
       </div>
     </section>
 
-    <!-- 画面3: 診断レポート -->
-    <section id="view-result" class="view">
-      <div class="result-header">
-        <p class="eyebrow">DIAGNOSTIC COMPLETE</p>
-        <h2>LEXICAL X-RAY <span>REPORT</span></h2>
+    <!-- 画面3: PHASE 2 抜打ち意味検証(6問) -->
+    <section id="screen-verify" class="screen">
+      <div class="verify-banner">
+        <span class="verify-badge">PHASE 2 : VERIFICATION CHECK (意味確認)</span>
+        <span id="verify-counter" class="mono-sm">1 / 6</span>
       </div>
 
-      <div class="card hero-result-card">
-        <div class="vocab-main">
-          <span class="vocab-caption">推定語彙サイズ（Word Family換算）</span>
-          <div class="vocab-figure">
-            <span id="final-vocab">0</span>
-            <small>words</small>
-          </div>
-          <p id="vocab-ci-text" class="ci-text">95%信頼区間: 0 〜 0 words</p>
-          <p id="vocab-lemma-text" class="lemma-text">辞書見出し語（Lemma）換算: 約 0 words</p>
-        </div>
+      <div class="verify-card">
+        <p class="prompt-label">先ほど<strong>「知っている」</strong>と回答した単語です。最も近い意味を選択してください。</p>
+        <div class="verify-target" id="verify-word">WORD</div>
 
-        <div class="archetype-box">
-          <span id="cefr-badge" class="cefr-badge">CEFR B2</span>
-          <h3 id="archetype-title">タイプ判定中...</h3>
-          <p id="archetype-desc"></p>
-        </div>
+        <div class="verify-options" id="verify-options"></div>
 
-        <div class="quality-banner">
-          <span id="quality-badge" class="quality-badge">A+ 信頼度</span>
-          <p id="quality-note"></p>
-        </div>
-
-        <div class="result-actions">
-          <button id="btn-save-image" class="btn btn-primary" type="button">画像を保存（SNS用）</button>
-          <button id="btn-copy-share" class="btn btn-secondary" type="button">結果をコピー</button>
-          <button id="btn-download-csv" class="btn btn-secondary" type="button">回答ログCSV</button>
-          <button id="btn-retry" class="btn btn-ghost" type="button">再診断する</button>
-        </div>
+        <button id="btn-verify-unsure" class="btn-unsure">
+          うろ覚えだった (未習得として申告する)
+        </button>
       </div>
-
-      <!-- 4軸監査メトリクス -->
-      <div class="card">
-        <div class="section-head">
-          <h3>精度・行動監査メトリクス</h3>
-          <span>IRT · Signal Detection · RT Audit</span>
-        </div>
-        <div class="metrics-grid">
-          <div class="metric-item">
-            <span class="metric-label">測定精度（信頼区間幅）</span>
-            <strong id="metric-ci">—</strong>
-            <small id="metric-se">SE = —</small>
-          </div>
-          <div class="metric-item">
-            <span class="metric-label">擬似語トラップ回避（虚報率）</span>
-            <strong id="metric-trap">—</strong>
-            <small id="metric-dprime">d' = —</small>
-          </div>
-          <div class="metric-item">
-            <span class="metric-label">抜打ち4択検証</span>
-            <strong id="metric-verify">—</strong>
-            <small id="metric-bias">過信バイアス: —</small>
-          </div>
-          <div class="metric-item">
-            <span class="metric-label">反応速度監査（RT中央値）</span>
-            <strong id="metric-rt">—</strong>
-            <small id="metric-speed-flag">正常レンジ</small>
-          </div>
-        </div>
-      </div>
-
-      <!-- グラフ2カラム -->
-      <div class="two-col-grid">
-        <div class="card">
-          <div class="section-head">
-            <h3>カテゴリ別 語彙プロファイル</h3>
-            <span>5領域バランス</span>
-          </div>
-          <div class="canvas-wrap">
-            <canvas id="radar-canvas" width="380" height="320"></canvas>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="section-head">
-            <h3>推定プロセス（θ 収束曲線）</h3>
-            <span>EAP推移 &amp; 95%CI</span>
-          </div>
-          <div class="canvas-wrap">
-            <canvas id="curve-canvas" width="420" height="300"></canvas>
-          </div>
-        </div>
-      </div>
-
-      <!-- レベル別正答率ヒートマップ -->
-      <div class="card">
-        <div class="section-head">
-          <h3>難易度バンド別 正答率</h3>
-          <span>Lv.1〜12 分布</span>
-        </div>
-        <div id="level-heatmap" class="heatmap-grid"></div>
-      </div>
-
-      <!-- 作家・媒体適合度 -->
-      <div class="card">
-        <div class="section-head">
-          <h3>フランス文学・メディア適合度</h3>
-          <span>現在の語彙で読める目安</span>
-        </div>
-        <div id="authors-list" class="authors-list"></div>
-      </div>
-
-      <!-- 読書シミュレーション -->
-      <div class="card">
-        <div class="section-head">
-          <h3>読書体験シミュレーション</h3>
-          <span>あと何語覚えると霧が晴れるか</span>
-        </div>
-        <div class="sim-controls">
-          <label for="boost-slider">追加学習シミュレート: <strong id="boost-val">+0 words</strong></label>
-          <input id="boost-slider" type="range" min="0" max="4000" step="500" value="0" />
-        </div>
-        <p id="reading-passage" class="reading-passage"></p>
-      </div>
-
-      <!-- 弱点単語リスト -->
-      <div class="card">
-        <div class="section-head">
-          <h3>次に覚えるべき優先単語</h3>
-          <span>境界ゾーン（知らない / 誤答）</span>
-        </div>
-        <div id="weak-words-list" class="weak-words-grid"></div>
-      </div>
-
-      <p class="disclaimer">
-        ※ 本診断はIRT（2PLモデル）および信号検出理論に基づく統計的推定値であり、実際の運用能力（リスニング・スピーキング等）を直接保証するものではありません。
-      </p>
     </section>
-  </main>
 
-  <canvas id="share-canvas" width="1200" height="630" class="hidden"></canvas>
+    <!-- 画面4: スキャン解析アニメーション -->
+    <section id="screen-analyzing" class="screen">
+      <div class="analyzing-box">
+        <div class="spinner"></div>
+        <h2>Analyzing Lexical Profile...</h2>
+        <ul class="log-list" id="analysis-logs"></ul>
+      </div>
+    </section>
+
+    <!-- 画面5: 診断結果レポート -->
+    <section id="screen-result" class="screen">
+      <div class="result-hero">
+        <div class="score-block">
+          <span class="score-label">ESTIMATED LEXICAL SIZE (Word Family基準)</span>
+          <div class="score-number">
+            <span id="final-vocab-count">0</span>
+            <span class="unit">語族</span>
+          </div>
+          <div class="ci-badge" id="ci-range">95%信頼区間: 0 〜 0 語</div>
+          <div class="lemma-sub" id="lemma-equiv">見出し語(Lemma)換算: 約 0 語</div>
+          <div class="cefr-badge" id="cefr-badge">CEFR C1</div>
+        </div>
+
+        <div class="lie-detector-box" id="lie-detector-box">
+          <div class="ld-header">
+            <span>RESPONSE &amp; BIAS AUDIT</span>
+            <span id="honesty-grade" class="grade-tag">RELIABILITY: 100%</span>
+          </div>
+          <p id="lie-detector-msg"></p>
+          <div class="metrics-row">
+            <div class="metric">
+              <span class="m-label">平均反応時間</span>
+              <span class="m-val" id="avg-rt">0.00s</span>
+            </div>
+            <div class="metric">
+              <span class="m-label">逡巡(迷い)</span>
+              <span class="m-val" id="hesitation-count">0回</span>
+            </div>
+            <div class="metric">
+              <span class="m-label">擬似語誤認</span>
+              <span class="m-val" id="overclaim-count">0回</span>
+            </div>
+            <div class="metric">
+              <span class="m-label">意味誤認</span>
+              <span class="m-val" id="illusion-count">0回</span>
+            </div>
+            <div class="metric">
+              <span class="m-label">弁別力指標</span>
+              <span class="m-val" id="d-prime-val">0.00</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2col">
+        <div class="card">
+          <h3>語彙領域プロファイル (5ジャンル均等抽出)</h3>
+          <div class="radar-container" id="radar-container"></div>
+          <div class="archetype-box">
+            <span class="archetype-tag">LEXICAL ARCHETYPE</span>
+            <h4 id="archetype-title">-</h4>
+            <p id="archetype-desc">-</p>
+          </div>
+        </div>
+
+        <div class="card author-card-wrapper">
+          <h3>作家・作品との語彙適合度</h3>
+          <div id="author-top-match"></div>
+          <details class="other-authors-details">
+            <summary>他の基準作品との比較を見る</summary>
+            <div id="author-other-list" class="sync-list"></div>
+          </details>
+        </div>
+      </div>
+
+      <div class="card fog-card">
+        <div class="fog-header">
+          <div>
+            <h3>語彙拡張シミュレーション (Reading Clarity)</h3>
+            <p class="fog-sub">現在の推定語彙力では網掛け部分の単語が未習得領域にあります。スライダーで語彙力を増やした際の見え方の変化を確認できます。</p>
+          </div>
+          <div class="slider-control">
+            <label for="vocab-boost-slider">語彙力ブースト: <strong id="boost-val">+0 語</strong></label>
+            <input type="range" id="vocab-boost-slider" min="0" max="4000" step="500" value="0" />
+          </div>
+        </div>
+        <div class="passage-box" id="passage-box"></div>
+      </div>
+
+      <div class="card">
+        <div class="weak-header">
+          <div>
+            <h3>境界線ワード (優先学習リスト)</h3>
+            <p class="fog-sub">意味誤認・逡巡・未習得として検出された単語を優先順に抽出しました。</p>
+          </div>
+          <button id="btn-export-csv" class="btn-secondary">Anki用CSVをダウンロード</button>
+        </div>
+        <div id="weak-words-list" class="weak-grid"></div>
+      </div>
+
+      <div class="footer-actions">
+        <button id="btn-download-cert" class="btn-primary">鑑定書画像 (PNG) を保存</button>
+        <button id="btn-share" class="btn-ghost">テキスト結果をコピー</button>
+        <button id="btn-retry" class="btn-ghost">もう一度測定する</button>
+      </div>
+    </section>
+
+    <section id="methodology-section" class="methodology-wrapper">
+      <details id="methodology-details" class="methodology-card">
+        <summary>
+          <span>測定アルゴリズム・学術的背景と限界について (Methodology &amp; Limitations)</span>
+          <span class="toggle-icon">+</span>
+        </summary>
+        <div class="methodology-content">
+          <div class="method-block">
+            <h4>1. 本ツールが従来の語彙テストより優れている理由</h4>
+            <p>
+              従来のWeb上の語彙力テストの多くは「知っている単語にチェックを入れるだけ」の単純な自己申告方式を採用しています。本ツールは2PL-IRT、擬似語による信号検出理論(SDT)、反応時間監査、抜打ち4択検証を組み合わせ、過剰申告バイアスを補正します。
+            </p>
+          </div>
+
+          <div class="method-block">
+            <h4>2. 採用している学術的・技術的アプローチ</h4>
+            <ul>
+              <li><strong>項目反応理論(IRT)とベイズ推定：</strong> 2PL-IRTに基づき、適応型出題(CAT)と事後確率分布のEAP推定を実行します。</li>
+              <li><strong>信号検出理論(SDT)と最小認知処理時間の監査：</strong> 実在語(30問)にフランス語の音韻・綴り規則に沿った擬似語(10問)を混ぜ、弁別力指標(d')と380ms未満の高速連打を監査します。</li>
+              <li><strong>抜打ち意味検証(6問の4択確認)：</strong> 「知っている」と回答した単語から最大6問を抽出し、意味選択で確認します。</li>
+              <li><strong>コーパス頻度に基づく層化抽出と5領域均等化：</strong> Academic / Business / Literary / Slang / Archaic の5領域を均等に抽出します。</li>
+            </ul>
+          </div>
+
+          <div class="method-block">
+            <h4>3. 測定上の限界 (Limitations)</h4>
+            <ul>
+              <li><strong>所要時間と精度：</strong> 全40問構成のため、100〜140問規模の学術テストと比較すると一定の推定誤差(95%信頼区間)が生じます。</li>
+              <li><strong>受容語彙への特化：</strong> 見て意味が理解できる語彙を対象としており、発話・作文の運用力は直接測定しません。</li>
+              <li><strong>語族(Word Family)基準：</strong> 辞書見出し語(Lemma)基準とは定義が異なるため、参考換算値を併記しています。</li>
+            </ul>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <footer class="app-footer">
+      &copy; 2026 kodyork
+    </footer>
+  </div>
 
   <script src="vocab-data-fr.js"></script>
   <script src="app.js"></script>
