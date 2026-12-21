@@ -1,7 +1,7 @@
 import json
+import os
 import random
 import re
-import os
 from wordfreq import top_n_list, zipf_frequency
 
 # ==========================================
@@ -12,16 +12,26 @@ TARGET_REAL_WORDS = 3000
 TARGET_PSEUDO_WORDS = 400
 OUTPUT_FILE = "vocab-data-fr.js"
 
-# ローカルに「単語\t意味」形式の仏和辞書TSVを置いた場合、自動で読み込みます
+# 任意: 「単語\t日本語訳」形式のローカル仏和辞書TSVがあれば自動読み込み
 LOCAL_DICT_PATH = "fr_ja_dict.tsv"
 
-# フランス語のカテゴリ分類用ルール
-ACADEMIC_SUFFIXES = ("tion", "sion", "logie", "métrie", "nomie", "isme", "iste", "ité", "ique", "aire", "oire", "tude")
-BUSINESS_KEYWORDS = ("entr", "finan", "fisc", "fond", "marg", "audit", "act", "risq", "march", "budg", "capit", "invest", "contr")
-LITERARY_SUFFIXES = ("esque", "ment", "ance", "ence", "eur", "euse", "ible", "able", "âtre")
-ARCHAIC_PREFIXES = ("jadis", "nagu", "moult", "choir", "quérir", "oui", "derech", "surse", "adven")
+# フランス語カテゴリ分類ルール
+ACADEMIC_SUFFIXES = (
+    "tion", "sion", "logie", "métrie", "nomie",
+    "isme", "iste", "ité", "ique", "aire", "oire", "tude"
+)
+BUSINESS_KEYWORDS = (
+    "entr", "finan", "fisc", "fond", "marg", "audit",
+    "act", "risq", "march", "budg", "capit", "invest", "contr"
+)
+LITERARY_SUFFIXES = (
+    "esque", "ment", "ance", "ence", "eur", "euse", "ible", "able", "âtre"
+)
+ARCHAIC_PREFIXES = (
+    "jadis", "nagu", "moult", "choir", "quérir", "derech", "surse", "adven"
+)
 
-# 検証フェーズ(4択)と読書シミュレーション用の厳選フランス語彙 (レベル1〜12網羅)
+# 抜打ち4択検証・読書シミュレーション用の厳選フランス語彙（Lv.1〜12相当）
 CURATED_MEANINGS = {
     "améliorer": ("改善する、向上させる", "Nous devons améliorer notre méthode de travail."),
     "précis": ("正確な、的確な", "Les données doivent être parfaitement précises."),
@@ -59,7 +69,7 @@ FR_WORD_PATTERN = re.compile(r"^[a-zàâäçéèêëîïôöùûüÿœæ]{4,18}$
 
 
 def load_local_dict() -> dict:
-    """ローカルTSV(単語\t意味)があれば読み込む"""
+    """ローカルTSV(単語\\t意味)があれば読み込む"""
     dictionary = {}
     if not os.path.exists(LOCAL_DICT_PATH):
         print(f"[Info] {LOCAL_DICT_PATH} not found. Using CURATED_MEANINGS only.")
@@ -97,7 +107,10 @@ def classify_category(word: str, idx: int) -> str:
 
 def generate_french_pseudo_words(real_word_set: set, count: int) -> list:
     """フランス語の音韻・綴り規則に沿った架空の擬似単語を生成"""
-    onsets = ["bl", "br", "ch", "cl", "cr", "dr", "fl", "fr", "gl", "gr", "pl", "pr", "qu", "tr", "v", "m", "p", "s"]
+    onsets = [
+        "bl", "br", "ch", "cl", "cr", "dr", "fl", "fr",
+        "gl", "gr", "pl", "pr", "qu", "tr", "v", "m", "p", "s"
+    ]
     nuclei = ["a", "e", "i", "o", "u", "ou", "au", "ai", "oi", "é", "è"]
     codas = ["l", "r", "n", "m", "t", "s", "p", "nt", "rt", "nd", "ct"]
     suffixes = ["tion", "ment", "able", "ique", "oire", "euse", "er", "ir", "age", "ude", "ard", "et"]
@@ -105,7 +118,12 @@ def generate_french_pseudo_words(real_word_set: set, count: int) -> list:
     pseudo = set()
     random.seed(42)
     while len(pseudo) < count:
-        w = random.choice(onsets) + random.choice(nuclei) + random.choice(codas) + random.choice(suffixes)
+        w = (
+            random.choice(onsets)
+            + random.choice(nuclei)
+            + random.choice(codas)
+            + random.choice(suffixes)
+        )
         if 6 <= len(w) <= 12 and w not in real_word_set and zipf_frequency(w, "fr") == 0.0:
             pseudo.add(w)
     return sorted(list(pseudo))
@@ -123,7 +141,6 @@ def build():
             continue
         if not FR_WORD_PATTERN.match(w):
             continue
-        # 辞書がある場合は訳付きのみ採用。ない場合は厳選語彙＋上位語を採用
         if local_dict and w not in local_dict and w not in CURATED_MEANINGS:
             continue
         stem = w[:6] if len(w) > 7 else w
@@ -164,7 +181,6 @@ def build():
             entry["example"] = example
         vocab_entries.append(entry)
 
-    # 厳選語彙(CURATED_MEANINGS)が漏れていれば必ず追加
     existing_words = {e["word"] for e in vocab_entries}
     for cw, (meaning, example) in CURATED_MEANINGS.items():
         if cw not in existing_words:
