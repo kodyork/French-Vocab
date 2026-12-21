@@ -1,95 +1,22 @@
-// ==========================================
-// LEXICAL X-RAY v3.0 — French IRT Engine & Diagnostics
-// ==========================================
+// ===== テスト構成定数 =====
+const TOTAL_SCAN_QUESTIONS = 40; // 実在30問 + 擬似10問
+const PSEUDO_INDICES = new Set([3, 7, 11, 15, 19, 23, 27, 31, 35, 38]); // 10問の擬似語トラップ
+const VERIFY_COUNT = 6; // 抜打ち4択検証の問題数
+const MIN_VALID_RT_MS = 380; // 380ms未満は高速連打と判定
+const HESITATION_THRESHOLD_MS = 3500; // 3.5秒以上で「逡巡(迷い)」判定
+const CATEGORIES = ["academic", "business", "literary", "slang", "archaic"];
+const ANCHOR_DIFFICULTIES = [-1.6, -0.6, 0.3, 1.2, 2.1];
 
-const CONFIG = {
-  maxQuestions: 60,
-  minQuestionsForEarlyStop: 26,
-  seStopThreshold: 0.25,
-  thetaMin: -3.5,
-  thetaMax: 3.8,
-  thetaStep: 0.06,
-  pseudoRatio: 0.16,
-  verifyTriggers: [16, 32, 48],
-  maxVerifyCount: 3,
-  fastRtMs: 260,
-  slowRtMs: 14000
-};
+// ===== ベイズ推定 IRT グリッド設定 (能力値: -3.5 〜 +4.0) =====
+const THETA_MIN = -3.5;
+const THETA_MAX = 4.0;
+const THETA_STEPS = 151;
+const THETA_GRID = Array.from({ length: THETA_STEPS }, (_, i) =>
+  THETA_MIN + ((THETA_MAX - THETA_MIN) * i) / (THETA_STEPS - 1)
+);
 
-const CATEGORY_META = {
-  academic: { label: "学術・抽象", color: "#5ce1e6" },
-  business: { label: "ビジネス・経済", color: "#7aa2ff" },
-  literary: { label: "文学・修辞", color: "#c084fc" },
-  slang:    { label: "口語・スラング", color: "#34d399" },
-  archaic:  { label: "古語・古典", color: "#fbbf24" }
-};
-
-const THETA_GRID = [];
-for (let t = CONFIG.thetaMin; t <= CONFIG.thetaMax + 1e-9; t += CONFIG.thetaStep) {
-  THETA_GRID.push(Number(t.toFixed(4)));
-}
-
-let state = {};
-
-function createInitialState() {
-  const prior = THETA_GRID.map((theta) => {
-    const z = theta / 1.35;
-    return Math.exp(-0.5 * z * z);
-  });
-  normalizeInPlace(prior);
-
-  return {
-    questionIndex: 0,
-    askedIds: new Set(),
-    usedPseudo: new Set(),
-    verifiedWords: new Set(),
-    pendingVerifyQueue: [],
-    currentItem: null,
-    currentVerifyItem: null,
-    questionStartTime: 0,
-    posterior: prior,
-    history: [],
-    thetaHistory: [],
-    verifyResults: [],
-    pseudoEncounters: 0,
-    pseudoFalseAlarms: 0,
-    realHits: 0,
-    realMisses: 0,
-    isFinished: false,
-    finalVocab: 0,
-    ciLow: 0,
-    ciHigh: 0,
-    thetaMean: 0,
-    thetaSD: 1
-  };
-}
-
-function normalizeInPlace(arr) {
-  const sum = arr.reduce((a, b) => a + b, 0);
-  if (sum <= 0 || !Number.isFinite(sum)) {
-    const uni = 1 / arr.length;
-    for (let i = 0; i < arr.length; i++) arr[i] = uni;
-    return;
-  }
-  for (let i = 0; i < arr.length; i++) arr[i] /= sum;
-}
-
-function prob2PL(theta, a, b) {
-  return 1 / (1 + Math.exp(-a * (theta - b)));
-}
-
-function computePosteriorStats(posterior) {
-  let mean = 0;
-  for (let i = 0; i < THETA_GRID.length; i++) {
-    mean += THETA_GRID[i] * posterior[i];
-  }
-  let variance = 0;
-  for (let i = 0; i < THETA_GRID.length; i++) {
-    const diff = THETA_GRID[i] - mean;
-    variance += diff * diff * posterior[i];
-  }
-  const sd = Math.sqrt(Math.max(1e-6, variance));
-  return { mean, sd };
+function levelToB(level) {
+  return -3.2 + (level - 1) * 0.6;
 }
 
 function thetaToVocab(theta) {
@@ -98,360 +25,465 @@ function thetaToVocab(theta) {
   return Math.max(500, Math.round(vocab));
 }
 
-function normalCDF(x) {
-  const t = 1 / (1 + 0.2316419 * Math.abs(x));
-  const d = 0.3989423 * Math.exp(-0.5 * x * x);
-  const p =
-    d *
-    t *
-    (0.3193815 +
-      t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
-  return x >= 0 ? 1 - p : p;
+// ===== 状態管理 =====
+let state = {};
+
+function resetState() {
+  const prior = THETA_GRID.map(t => Math.exp(-0.5 * Math.pow(t / 1.15, 2)));
+  const sum = prior.reduce((a, b) => a + b, 0);
+
+  state = {
+    qIndex: 0,
+    realQuestionCount: 0,
+    posterior: prior.map(p => p / sum),
+    thetaEap: 0.0,
+    thetaSd: 1.15,
+    usedRealWords: new Set(),
+    usedPseudoWords: new Set(),
+    categoryCounts: { academic: 0, business: 0, literary: 0, slang: 0, archaic: 0 },
+    currentItem: null,
+    questionStartTime: 0,
+    verifyStartTime: 0,
+    records: [],
+    overclaimedPseudoWords: [],
+    fastGuessCount: 0,
+    verifyQueue: [],
+    verifyIndex: 0,
+    illusionWords: [],
+    weakWords: [],
+    finalVocab: 0,
+    ciLow: 0,
+    ciHigh: 0,
+    lemmaVocab: 0,
+    reliability: 100,
+    avgRtSec: "0.00",
+    dPrime: "0.00",
+    catScores: { academic: 50, business: 50, literary: 50, slang: 50, archaic: 50 },
+    archetypeTitle: "",
+    topAuthor: null
+  };
 }
 
-function normalInvCDF(p) {
-  const clamped = Math.min(0.999, Math.max(0.001, p));
-  const a = [-39.6968302866538, 220.946098424521, -275.928510446969, 138.357751867269, -30.6647980661472, 2.50662827745924];
-  const b = [-54.4760987982241, 161.585836858041, -155.698979859887, 66.8013118877197, -13.2806815528857];
-  const c = [-0.00778489400243029, -0.322396458041136, -2.40075827716184, -2.54973253934373, 4.37466414146497, 2.93816398269878];
-  const d = [0.00778469570904146, 0.32246712907004, 2.44513413714299, 3.75440866190742];
-  const plow = 0.02425;
-  const phigh = 1 - plow;
-
-  if (clamped < plow) {
-    const q = Math.sqrt(-2 * Math.log(clamped));
-    return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) /
-      ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
-  }
-  if (clamped > phigh) {
-    const q = Math.sqrt(-2 * Math.log(1 - clamped));
-    return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) /
-      ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
-  }
-  const q = clamped - 0.5;
-  const r = q * q;
-  return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q /
-    (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
-}
-
-// DOM要素参照
-const views = {
-  intro: document.getElementById("view-intro"),
-  test: document.getElementById("view-test"),
-  result: document.getElementById("view-result")
+// ===== DOM参照 =====
+const screens = {
+  intro: document.getElementById("screen-intro"),
+  test: document.getElementById("screen-test"),
+  verify: document.getElementById("screen-verify"),
+  analyzing: document.getElementById("screen-analyzing"),
+  result: document.getElementById("screen-result")
 };
 
-const els = {
-  btnStart: document.getElementById("btn-start"),
-  progressText: document.getElementById("progress-text"),
-  phaseText: document.getElementById("phase-text"),
-  precisionText: document.getElementById("precision-text"),
-  progressFill: document.getElementById("progress-fill"),
-  cardNormal: document.getElementById("card-normal"),
-  cardVerify: document.getElementById("card-verify"),
-  currentWord: document.getElementById("current-word"),
-  btnYes: document.getElementById("btn-yes"),
-  btnNo: document.getElementById("btn-no"),
-  btnUndo: document.getElementById("btn-undo"),
-  verifyWord: document.getElementById("verify-word"),
-  verifyOptions: document.getElementById("verify-options"),
-  finalVocab: document.getElementById("final-vocab"),
-  vocabCiText: document.getElementById("vocab-ci-text"),
-  vocabLemmaText: document.getElementById("vocab-lemma-text"),
-  cefrBadge: document.getElementById("cefr-badge"),
-  archetypeTitle: document.getElementById("archetype-title"),
-  archetypeDesc: document.getElementById("archetype-desc"),
-  qualityBadge: document.getElementById("quality-badge"),
-  qualityNote: document.getElementById("quality-note"),
-  metricCi: document.getElementById("metric-ci"),
-  metricSe: document.getElementById("metric-se"),
-  metricTrap: document.getElementById("metric-trap"),
-  metricDprime: document.getElementById("metric-dprime"),
-  metricVerify: document.getElementById("metric-verify"),
-  metricBias: document.getElementById("metric-bias"),
-  metricRt: document.getElementById("metric-rt"),
-  metricSpeedFlag: document.getElementById("metric-speed-flag"),
-  levelHeatmap: document.getElementById("level-heatmap"),
-  authorsList: document.getElementById("authors-list"),
-  boostSlider: document.getElementById("boost-slider"),
-  boostVal: document.getElementById("boost-val"),
-  readingPassage: document.getElementById("reading-passage"),
-  weakWordsList: document.getElementById("weak-words-list"),
-  btnSaveImage: document.getElementById("btn-save-image"),
-  btnCopyShare: document.getElementById("btn-copy-share"),
-  btnDownloadCsv: document.getElementById("btn-download-csv"),
-  btnRetry: document.getElementById("btn-retry"),
-  radarCanvas: document.getElementById("radar-canvas"),
-  curveCanvas: document.getElementById("curve-canvas"),
-  shareCanvas: document.getElementById("share-canvas")
-};
+const elWord = document.getElementById("target-word");
+const elCounter = document.getElementById("question-counter");
+const elProgressFill = document.getElementById("progress-fill");
+const elHeaderStatus = document.getElementById("header-status");
 
-function switchView(name) {
-  Object.values(views).forEach((v) => v.classList.remove("active"));
-  views[name].classList.add("active");
-  window.scrollTo({ top: 0, behavior: "smooth" });
+function showScreen(name) {
+  Object.values(screens).forEach(s => {
+    if (s) s.classList.remove("active");
+  });
+  if (screens[name]) screens[name].classList.add("active");
 }
 
 function startTest() {
-  state = createInitialState();
-  switchView("test");
+  if (typeof VOCAB_DB === "undefined" || !Array.isArray(VOCAB_DB) || VOCAB_DB.length === 0) {
+    alert("vocab-data-fr.js（VOCAB_DB）が読み込まれていません。リポジトリに生成済みの vocab-data-fr.js を配置してください。");
+    return;
+  }
+  resetState();
+  if (elHeaderStatus) elHeaderStatus.textContent = "SCANNING";
+  showScreen("test");
   nextQuestion();
 }
 
-function selectNextItem() {
-  const { mean: thetaEst } = computePosteriorStats(state.posterior);
-  const shouldInjectPseudo =
-    state.questionIndex >= 4 &&
-    state.pseudoEncounters < 10 &&
-    Math.random() < CONFIG.pseudoRatio;
-
-  if (shouldInjectPseudo) {
-    const candidates = PSEUDO_WORDS.filter((w) => !state.usedPseudo.has(w));
-    if (candidates.length > 0) {
-      const word = candidates[Math.floor(Math.random() * candidates.length)];
-      state.usedPseudo.add(word);
-      return {
-        isPseudo: true,
-        word,
-        level: Math.max(4, Math.min(11, Math.round((thetaEst + 3.5) * 1.6))),
-        b: thetaEst + (Math.random() * 0.8 - 0.4),
-        a: 1.5,
-        category: "pseudo",
-        meaning: "存在しない擬似語（トラップ）"
-      };
-    }
+function pickNextItem() {
+  const pseudoList = typeof PSEUDO_WORDS !== "undefined" && Array.isArray(PSEUDO_WORDS) ? PSEUDO_WORDS : [];
+  if (PSEUDO_INDICES.has(state.qIndex) && pseudoList.length > 0) {
+    const candidates = pseudoList.filter(w => !state.usedPseudoWords.has(w));
+    const pool = candidates.length > 0 ? candidates : pseudoList;
+    const word = pool[Math.floor(Math.random() * pool.length)];
+    state.usedPseudoWords.add(word);
+    return { word, isPseudo: true, b: state.thetaEap, a: 1.2, category: "pseudo" };
   }
 
-  const categories = Object.keys(CATEGORY_META);
-  const targetCat = categories[state.questionIndex % categories.length];
-
-  let pool = VOCAB_DB.filter(
-    (item) => !state.askedIds.has(item.word) && item.category === targetCat
+  const minCatCount = Math.min(...Object.values(state.categoryCounts));
+  const underSampledCats = new Set(
+    CATEGORIES.filter(c => state.categoryCounts[c] === minCatCount)
   );
-  if (pool.length < 8) {
-    pool = VOCAB_DB.filter((item) => !state.askedIds.has(item.word));
+
+  const isAnchorPhase = state.realQuestionCount < ANCHOR_DIFFICULTIES.length;
+  const targetB = isAnchorPhase
+    ? ANCHOR_DIFFICULTIES[state.realQuestionCount]
+    : state.thetaEap;
+
+  let unused = VOCAB_DB.filter(item => !state.usedRealWords.has(item.word));
+  if (unused.length === 0) {
+    state.usedRealWords.clear();
+    unused = [...VOCAB_DB];
   }
 
-  const jitter = state.questionIndex < 5 ? 1.15 : 0.45;
-  const targetB = thetaEst + (Math.random() * 2 - 1) * jitter;
+  unused.sort((itemA, itemB) => {
+    const bA = itemA.b !== undefined ? itemA.b : levelToB(itemA.level || 6);
+    const bB = itemB.b !== undefined ? itemB.b : levelToB(itemB.level || 6);
+    const aA = itemA.a || 1.45;
+    const aB = itemB.a || 1.45;
 
-  pool.sort((a, b) => Math.abs(a.b - targetB) - Math.abs(b.b - targetB));
-  const topSlice = pool.slice(0, Math.min(8, pool.length));
-  const chosen = topSlice[Math.floor(Math.random() * topSlice.length)];
+    const pA = 1 / (1 + Math.exp(-aA * (targetB - bA)));
+    const pB = 1 / (1 + Math.exp(-aB * (targetB - bB)));
+    const infoA = aA * aA * pA * (1 - pA);
+    const infoB = aB * aB * pB * (1 - pB);
 
-  state.askedIds.add(chosen.word);
-  return { ...chosen, isPseudo: false };
+    const catBonusA = underSampledCats.has(itemA.category) ? 0.35 : 0;
+    const catBonusB = underSampledCats.has(itemB.category) ? 0.35 : 0;
+
+    const utilityA = infoA + catBonusA - Math.abs(bA - targetB) * 0.25 + Math.random() * 0.05;
+    const utilityB = infoB + catBonusB - Math.abs(bB - targetB) * 0.25 + Math.random() * 0.05;
+
+    return utilityB - utilityA;
+  });
+
+  const chosen = unused[0];
+  state.usedRealWords.add(chosen.word);
+  state.categoryCounts[chosen.category] = (state.categoryCounts[chosen.category] || 0) + 1;
+  state.realQuestionCount++;
+
+  return {
+    ...chosen,
+    b: chosen.b !== undefined ? chosen.b : levelToB(chosen.level || 6),
+    a: chosen.a || 1.45,
+    isPseudo: false
+  };
 }
 
 function nextQuestion() {
-  if (state.pendingVerifyQueue.length > 0) {
-    const vItem = state.pendingVerifyQueue.shift();
-    renderVerifyCard(vItem);
+  if (state.qIndex >= TOTAL_SCAN_QUESTIONS) {
+    startVerificationPhase();
     return;
   }
 
-  const stats = computePosteriorStats(state.posterior);
-  const reachedMax = state.questionIndex >= CONFIG.maxQuestions;
-  const convergedEarly =
-    state.questionIndex >= CONFIG.minQuestionsForEarlyStop &&
-    stats.sd <= CONFIG.seStopThreshold &&
-    state.pseudoEncounters >= 4;
+  state.currentItem = pickNextItem();
+  if (elWord) elWord.textContent = state.currentItem.word;
+  if (elCounter) elCounter.textContent = `${String(state.qIndex + 1).padStart(2, "0")} / ${TOTAL_SCAN_QUESTIONS}`;
+  if (elProgressFill) elProgressFill.style.width = `${(state.qIndex / TOTAL_SCAN_QUESTIONS) * 100}%`;
 
-  if (reachedMax || convergedEarly) {
+  const pulse = document.getElementById("timer-pulse");
+  if (pulse) {
+    pulse.style.transition = "none";
+    pulse.style.transform = "scaleX(1)";
+    requestAnimationFrame(() => {
+      pulse.style.transition = "transform 3.5s linear";
+      pulse.style.transform = "scaleX(0)";
+    });
+  }
+
+  state.questionStartTime = performance.now();
+}
+
+function updateBayesianPosterior(a, b, responseScore) {
+  let norm = 0;
+  const updated = THETA_GRID.map((theta, idx) => {
+    const p = 1 / (1 + Math.exp(-a * (theta - b)));
+    const pClamped = Math.min(0.999, Math.max(0.001, p));
+    const likelihood = Math.pow(pClamped, responseScore) * Math.pow(1 - pClamped, 1 - responseScore);
+    const post = state.posterior[idx] * likelihood;
+    norm += post;
+    return post;
+  });
+
+  if (norm <= 0 || !Number.isFinite(norm)) return;
+  state.posterior = updated.map(p => p / norm);
+
+  let eap = 0;
+  THETA_GRID.forEach((theta, idx) => {
+    eap += theta * state.posterior[idx];
+  });
+
+  let variance = 0;
+  THETA_GRID.forEach((theta, idx) => {
+    variance += Math.pow(theta - eap, 2) * state.posterior[idx];
+  });
+
+  state.thetaEap = eap;
+  state.thetaSd = Math.sqrt(Math.max(1e-6, variance));
+}
+
+function handleAnswer(knows) {
+  if (!screens.test?.classList.contains("active") || !state.currentItem) return;
+
+  const rt = performance.now() - state.questionStartTime;
+  const isFastGuess = rt < MIN_VALID_RT_MS;
+  const isHesitant = rt >= HESITATION_THRESHOLD_MS;
+  const item = state.currentItem;
+
+  if (isFastGuess) state.fastGuessCount++;
+
+  state.records.push({ ...item, knows, rt, isFastGuess, isHesitant });
+
+  if (item.isPseudo) {
+    if (knows) state.overclaimedPseudoWords.push(item.word);
+  } else if (knows) {
+    if (isFastGuess) {
+      updateBayesianPosterior(item.a, item.b, 0.0);
+    } else {
+      const isSuspiciouslyFast = item.b > 1.0 && rt < 550;
+      const responseScore = isHesitant ? 0.65 : (isSuspiciouslyFast ? 0.75 : 1.0);
+      updateBayesianPosterior(item.a, item.b, responseScore);
+      if (isHesitant) {
+        state.weakWords.push({ ...item, priority: 2, reason: `逡巡 (${(rt / 1000).toFixed(2)}s)` });
+      }
+    }
+  } else {
+    updateBayesianPosterior(item.a, item.b, 0.0);
+    state.weakWords.push({ ...item, priority: 3, reason: "未習得" });
+  }
+
+  state.qIndex++;
+  nextQuestion();
+}
+
+function startVerificationPhase() {
+  const knownCandidates = state.records
+    .filter(r => !r.isPseudo && r.knows && !r.isFastGuess && r.meaning)
+    .sort((a, b) => b.b - a.b);
+
+  const pool = knownCandidates.slice(0, Math.min(12, knownCandidates.length));
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+
+  state.verifyQueue = pool.slice(0, VERIFY_COUNT);
+  state.verifyIndex = 0;
+
+  if (state.verifyQueue.length === 0) {
     finishTest();
     return;
   }
 
-  const item = selectNextItem();
-  state.currentItem = item;
-  state.currentVerifyItem = null;
-
-  els.cardVerify.classList.add("hidden");
-  els.cardNormal.classList.remove("hidden");
-
-  els.currentWord.textContent = item.word;
-  els.progressText.textContent = `${state.questionIndex + 1} / ${CONFIG.maxQuestions}`;
-
-  if (state.questionIndex < 8) {
-    els.phaseText.textContent = "Calibration";
-  } else if (stats.sd > 0.36) {
-    els.phaseText.textContent = "Adaptive IRT";
-  } else {
-    els.phaseText.textContent = "Precision Lock";
-  }
-
-  const approxCi = Math.round((thetaToVocab(stats.mean + stats.sd) - thetaToVocab(stats.mean - stats.sd)) / 2);
-  els.precisionText.textContent = `±${approxCi}`;
-  els.progressFill.style.width = `${(state.questionIndex / CONFIG.maxQuestions) * 100}%`;
-
-  els.btnUndo.disabled = state.history.length === 0;
-  state.questionStartTime = performance.now();
+  if (elHeaderStatus) elHeaderStatus.textContent = "VERIFICATION";
+  showScreen("verify");
+  renderVerifyQuestion();
 }
 
-function recordAnswer(known) {
-  if (!state.currentItem || state.isFinished) return;
-
-  const rt = Math.max(50, Math.round(performance.now() - state.questionStartTime));
-  const item = state.currentItem;
-  const prevPosterior = [...state.posterior];
-
-  const entry = {
-    qNum: state.questionIndex + 1,
-    word: item.word,
-    isPseudo: item.isPseudo,
-    category: item.category,
-    level: item.level,
-    b: item.b,
-    a: item.a,
-    meaning: item.meaning || "",
-    known,
-    rt,
-    prevPosterior
-  };
-
-  if (item.isPseudo) {
-    state.pseudoEncounters += 1;
-    if (known) state.pseudoFalseAlarms += 1;
-  } else {
-    if (known) state.realHits += 1;
-    else state.realMisses += 1;
-
-    const slip = 0.03;
-    const guess = 0.02;
-    for (let i = 0; i < THETA_GRID.length; i++) {
-      const pRaw = prob2PL(THETA_GRID[i], item.a, item.b);
-      const pAdjusted = guess + (1 - slip - guess) * pRaw;
-      const likelihood = known ? pAdjusted : 1 - pAdjusted;
-      state.posterior[i] *= likelihood;
-    }
-    normalizeInPlace(state.posterior);
+function renderVerifyQuestion() {
+  if (state.verifyIndex >= state.verifyQueue.length) {
+    finishTest();
+    return;
   }
 
-  const postStats = computePosteriorStats(state.posterior);
-  entry.thetaAfter = postStats.mean;
-  entry.seAfter = postStats.sd;
+  const target = state.verifyQueue[state.verifyIndex];
+  const vCounter = document.getElementById("verify-counter");
+  const vWord = document.getElementById("verify-word");
+  if (vCounter) vCounter.textContent = `${state.verifyIndex + 1} / ${state.verifyQueue.length}`;
+  if (vWord) vWord.textContent = target.word;
 
-  state.history.push(entry);
-  state.thetaHistory.push({
-    q: entry.qNum,
-    theta: postStats.mean,
-    se: postStats.sd
-  });
-  state.questionIndex += 1;
-
-  const verifyCountSoFar = state.verifyResults.length + state.pendingVerifyQueue.length;
-  if (
-    known &&
-    !item.isPseudo &&
-    item.meaning &&
-    !state.verifiedWords.has(item.word) &&
-    verifyCountSoFar < CONFIG.maxVerifyCount &&
-    CONFIG.verifyTriggers.some((trig) => state.questionIndex >= trig)
-  ) {
-    state.verifiedWords.add(item.word);
-    state.pendingVerifyQueue.push(item);
-  }
-
-  nextQuestion();
-}
-
-function undoLastAnswer() {
-  if (state.history.length === 0 || state.isFinished) return;
-  const last = state.history.pop();
-  state.posterior = last.prevPosterior;
-  state.thetaHistory.pop();
-  state.questionIndex = Math.max(0, state.questionIndex - 1);
-
-  if (last.isPseudo) {
-    state.pseudoEncounters = Math.max(0, state.pseudoEncounters - 1);
-    if (last.known) state.pseudoFalseAlarms = Math.max(0, state.pseudoFalseAlarms - 1);
-  } else {
-    if (last.known) state.realHits = Math.max(0, state.realHits - 1);
-    else state.realMisses = Math.max(0, state.realMisses - 1);
-    state.askedIds.delete(last.word);
-  }
-
-  state.pendingVerifyQueue = state.pendingVerifyQueue.filter((v) => v.word !== last.word);
-  nextQuestion();
-}
-
-function renderVerifyCard(targetItem) {
-  state.currentVerifyItem = targetItem;
-  els.cardNormal.classList.add("hidden");
-  els.cardVerify.classList.remove("hidden");
-  els.verifyWord.textContent = targetItem.word;
-
-  const distractorsPool = VOCAB_DB.filter(
-    (w) => w.meaning && w.word !== targetItem.word && w.meaning !== targetItem.meaning
-  );
-  const shuffledDistractors = [...distractorsPool].sort(() => Math.random() - 0.5).slice(0, 3);
+  const distractors = VOCAB_DB
+    .filter(w => w.word !== target.word && w.meaning && w.meaning !== target.meaning)
+    .sort(() => Math.random() - 0.5)
+    .slice(0, 3)
+    .map(w => w.meaning);
 
   const options = [
-    { text: targetItem.meaning, correct: true },
-    ...shuffledDistractors.map((d) => ({ text: d.meaning, correct: false }))
+    { text: target.meaning, isCorrect: true },
+    ...distractors.map(d => ({ text: d, isCorrect: false }))
   ].sort(() => Math.random() - 0.5);
 
-  els.verifyOptions.innerHTML = "";
-  options.forEach((opt) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "verify-option-btn";
-    btn.textContent = opt.text;
-    btn.addEventListener("click", () => {
-      state.verifyResults.push({
-        word: targetItem.word,
-        correct: opt.correct
-      });
-      nextQuestion();
+  const optContainer = document.getElementById("verify-options");
+  if (optContainer) {
+    optContainer.innerHTML = "";
+    options.forEach(opt => {
+      const btn = document.createElement("button");
+      btn.className = "verify-opt-btn";
+      btn.textContent = opt.text;
+      btn.onclick = () => handleVerifyAnswer(opt.isCorrect, false);
+      optContainer.appendChild(btn);
     });
-    els.verifyOptions.appendChild(btn);
-  });
+  }
+
+  state.verifyStartTime = performance.now();
+}
+
+function handleVerifyAnswer(isCorrect, admittedUnsure) {
+  const target = state.verifyQueue[state.verifyIndex];
+  const verifyRt = performance.now() - state.verifyStartTime;
+  const isVerifyFastGuess = !admittedUnsure && verifyRt < MIN_VALID_RT_MS;
+
+  if (isVerifyFastGuess) state.fastGuessCount++;
+
+  if (!isCorrect || isVerifyFastGuess) {
+    const reason = admittedUnsure ? "自己申告 (曖昧)" : (isVerifyFastGuess ? "高速連打無効" : "意味誤認");
+    state.illusionWords.push({ ...target, admittedUnsure });
+    state.weakWords.unshift({ ...target, priority: 1, isIllusion: true, reason });
+    updateBayesianPosterior(target.a * 1.4, target.b, 0.0);
+  }
+
+  state.verifyIndex++;
+  renderVerifyQuestion();
+}
+
+function normInv(p) {
+  const clamped = Math.min(0.98, Math.max(0.02, p));
+  const a = [-39.69683028665376, 220.9460984245205, -275.9285104469687, 138.357751867269, -30.66479806614716, 2.506628277459239];
+  const b = [-54.47609879822406, 161.5858368580409, -155.6989798598866, 66.80131188771972, -13.28068155288572];
+  const c = [-0.007784894002430293, -0.3223964580411365, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const d = [7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00];
+  const pLow = 0.02425;
+  const pHigh = 1 - pLow;
+  let q, r;
+  if (clamped < pLow) {
+    q = Math.sqrt(-2 * Math.log(clamped));
+    return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) /
+           ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+  } else if (clamped <= pHigh) {
+    q = clamped - 0.5;
+    r = q * q;
+    return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q /
+           (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+  } else {
+    q = Math.sqrt(-2 * Math.log(1 - clamped));
+    return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) /
+            ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+  }
 }
 
 function finishTest() {
-  state.isFinished = true;
-  els.progressFill.style.width = "100%";
+  if (elHeaderStatus) elHeaderStatus.textContent = "COMPUTING";
+  showScreen("analyzing");
 
-  const stats = computePosteriorStats(state.posterior);
-  const totalReal = Math.max(1, state.realHits + state.realMisses);
-  const hitRate = Math.min(0.99, Math.max(0.01, state.realHits / totalReal));
+  const logs = [
+    "2PL-IRT 事後確率分布を積分計算中...",
+    "擬似単語の応答比率および認知処理時間(RT)を監査中...",
+    "抜打ち意味検証の正答率から過剰申告バイアスを補正中...",
+    "95%信頼区間および5領域プロファイルを生成中..."
+  ];
 
-  const totalPseudo = Math.max(1, state.pseudoEncounters);
-  const falseAlarmRateRaw = state.pseudoFalseAlarms / totalPseudo;
-  const faRate = Math.min(0.99, Math.max(0.01, falseAlarmRateRaw));
+  const logEl = document.getElementById("analysis-logs");
+  if (logEl) logEl.innerHTML = "";
 
-  const zHit = normalInvCDF(hitRate);
-  const zFA = normalInvCDF(faRate);
-  const dPrime = Number((zHit - zFA).toFixed(2));
-
-  const penaltyFactor = Math.max(0.55, 1 - falseAlarmRateRaw * 0.85);
-
-  const verifyTotal = state.verifyResults.length;
-  const verifyCorrect = state.verifyResults.filter((r) => r.correct).length;
-  const verifyAccuracy = verifyTotal > 0 ? verifyCorrect / verifyTotal : 0.75;
-  const verifyFactor = verifyTotal > 0 ? 0.82 + verifyAccuracy * 0.23 : 1.0;
-
-  const adjustedTheta = stats.mean * penaltyFactor * verifyFactor;
-  const rawVocab = thetaToVocab(adjustedTheta);
-  const ciLow = thetaToVocab(adjustedTheta - 1.96 * stats.sd);
-  const ciHigh = thetaToVocab(adjustedTheta + 1.96 * stats.sd);
-
-  state.thetaMean = adjustedTheta;
-  state.thetaSD = stats.sd;
-  state.finalVocab = rawVocab;
-  state.ciLow = ciLow;
-  state.ciHigh = ciHigh;
-
-  renderResults({
-    hitRate,
-    falseAlarmRateRaw,
-    dPrime,
-    verifyCorrect,
-    verifyTotal,
-    verifyAccuracy
+  logs.forEach((line, idx) => {
+    setTimeout(() => {
+      if (logEl) {
+        const li = document.createElement("li");
+        li.textContent = line;
+        logEl.appendChild(li);
+      }
+    }, idx * 300);
   });
 
-  switchView("result");
+  setTimeout(() => {
+    try {
+      renderResults();
+    } catch (err) {
+      console.error("Result rendering error:", err);
+    }
+    if (elHeaderStatus) elHeaderStatus.textContent = "COMPLETE";
+    showScreen("result");
+  }, 1450);
+}
+
+function renderResults() {
+  const realRecords = state.records.filter(r => !r.isPseudo);
+  const pseudoRecords = state.records.filter(r => r.isPseudo);
+
+  const validKnownCount = realRecords.filter(r => r.knows && !r.isFastGuess).length;
+  const hitRate = realRecords.length > 0 ? validKnownCount / realRecords.length : 0;
+
+  const overclaimCount = state.overclaimedPseudoWords.length;
+  const faRate = pseudoRecords.length > 0 ? overclaimCount / pseudoRecords.length : 0;
+
+  const illusionCount = state.illusionWords.length;
+  const hesitationCount = realRecords.filter(r => r.knows && !r.isFastGuess && r.isHesitant).length;
+  const avgRt = state.records.length > 0
+    ? state.records.reduce((acc, r) => acc + r.rt, 0) / state.records.length
+    : 0;
+
+  const dPrime = Math.max(0, normInv(hitRate) - normInv(faRate));
+
+  const sdtCorrectionFactor = faRate >= 1 ? 0 : Math.max(0, 1 - faRate);
+  const verifyTotal = state.verifyQueue.length;
+  const verifyPassRate = verifyTotal > 0 ? (verifyTotal - illusionCount) / verifyTotal : 1.0;
+
+  let adjustedTheta = state.thetaEap - overclaimCount * 0.55 - illusionCount * 0.42 - state.fastGuessCount * 0.30;
+  if (faRate >= 0.3 || (verifyTotal >= 4 && verifyPassRate < 0.35)) {
+    adjustedTheta = Math.min(adjustedTheta, -0.8 - (1 - sdtCorrectionFactor) * 1.5);
+  }
+  adjustedTheta = Math.max(THETA_MIN, adjustedTheta);
+
+  const trueVocab = Math.round(thetaToVocab(adjustedTheta) / 50) * 50;
+  const ciLow = Math.round(thetaToVocab(Math.max(THETA_MIN, adjustedTheta - 1.96 * state.thetaSd)) / 50) * 50;
+  const ciHigh = Math.round(thetaToVocab(Math.min(THETA_MAX, adjustedTheta + 1.96 * state.thetaSd)) / 50) * 50;
+  const lemmaVocab = Math.round((trueVocab * 1.55) / 100) * 100;
+
+  const reliability = Math.max(0, Math.round(
+    100 - overclaimCount * 14 - illusionCount * 12 - state.fastGuessCount * 8 - hesitationCount * 1.5
+  ));
+
+  state.finalVocab = trueVocab;
+  state.ciLow = ciLow;
+  state.ciHigh = ciHigh;
+  state.lemmaVocab = lemmaVocab;
+  state.reliability = reliability;
+  state.avgRtSec = (avgRt / 1000).toFixed(2);
+  state.dPrime = dPrime.toFixed(2);
+
+  const setTxt = (id, txt) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = txt;
+  };
+
+  setTxt("final-vocab-count", trueVocab.toLocaleString());
+  setTxt("ci-range", `95%信頼区間: ${ciLow.toLocaleString()} 〜 ${ciHigh.toLocaleString()} 語`);
+  setTxt("lemma-equiv", `見出し語(Lemma)換算: 約 ${lemmaVocab.toLocaleString()} 語`);
+  setTxt("cefr-badge", getCefrLabel(trueVocab));
+
+  setTxt("avg-rt", `${state.avgRtSec}s`);
+  setTxt("hesitation-count", `${hesitationCount}回`);
+  setTxt("overclaim-count", `${overclaimCount}回`);
+  setTxt("illusion-count", `${illusionCount}回`);
+  setTxt("d-prime-val", state.dPrime);
+
+  const gradeEl = document.getElementById("honesty-grade");
+  if (gradeEl) {
+    gradeEl.textContent = reliability < 50 ? `LOW RELIABILITY: ${reliability}%` : `RELIABILITY: ${reliability}%`;
+    gradeEl.className = "grade-tag";
+  }
+
+  const ldMsg = document.getElementById("lie-detector-msg");
+  if (ldMsg) {
+    if (overclaimCount === 0 && illusionCount === 0 && state.fastGuessCount === 0) {
+      ldMsg.innerHTML = `高い応答一貫性が確認されました。<strong>存在しない擬似単語をすべて正しく見抜き、意味確認テストも全問通過</strong>しています。`;
+    } else {
+      const details = [];
+      if (overclaimCount > 0) details.push(`擬似語の誤認 (<strong>${overclaimCount}回: ${state.overclaimedPseudoWords.join(", ")}</strong>)`);
+      if (illusionCount > 0) details.push(`意味確認での誤認 (<strong>${illusionCount}語: ${state.illusionWords.map(w => w.word).join(", ")}</strong>)`);
+      if (state.fastGuessCount > 0) details.push(`高速連打 (<strong>${state.fastGuessCount}回</strong>)`);
+      ldMsg.innerHTML = `応答監査により、${details.join("、")}が検出されました（d'=${state.dPrime}）。`;
+    }
+  }
+
+  const catScores = {};
+  CATEGORIES.forEach(cat => {
+    const items = realRecords.filter(r => r.category === cat);
+    if (items.length === 0) {
+      catScores[cat] = 50;
+    } else {
+      const weightedHits = items.reduce((sum, item) => {
+        if (!item.knows || item.isFastGuess) return sum;
+        if (state.illusionWords.some(iw => iw.word === item.word)) return sum;
+        return sum + (item.isHesitant ? 0.7 : 1.0);
+      }, 0);
+      const ratio = weightedHits / items.length;
+      const base = (trueVocab / 28000) * 55;
+      catScores[cat] = Math.min(98, Math.max(15, Math.round(base + ratio * 45)));
+    }
+  });
+  state.catScores = catScores;
+
+  drawRadarChart(catScores);
+  renderArchetype(catScores);
+  renderAuthorSync(trueVocab, catScores);
+  setupFogSimulator(trueVocab);
+  renderWeakWords();
 }
 
 function getCefrLabel(vocab) {
@@ -462,369 +494,195 @@ function getCefrLabel(vocab) {
   return "CEFR C2 (熟達者・ネイティブ上位層)";
 }
 
-function computeCategoryScores() {
-  const scores = {};
-  Object.keys(CATEGORY_META).forEach((cat) => {
-    const items = state.history.filter((h) => !h.isPseudo && h.category === cat);
-    if (items.length === 0) {
-      scores[cat] = Math.min(95, Math.round((state.finalVocab / 25000) * 75));
-      return;
-    }
-    let weightedSum = 0;
-    let weightTotal = 0;
-    items.forEach((it) => {
-      const expected = prob2PL(state.thetaMean, it.a, it.b);
-      const actual = it.known ? 1 : 0;
-      const normalized = Math.max(0, Math.min(1, 0.5 + (actual - expected) * 0.7 + (it.known ? 0.25 : -0.25)));
-      weightedSum += normalized * 100;
-      weightTotal += 1;
+function drawRadarChart(scores) {
+  const container = document.getElementById("radar-container");
+  if (!container) return;
+
+  const labels = [
+    { key: "academic", text: "Academic" },
+    { key: "business", text: "Business" },
+    { key: "slang", text: "Slang" },
+    { key: "archaic", text: "Archaic" },
+    { key: "literary", text: "Literary" }
+  ];
+
+  const size = 250;
+  const cx = size / 2;
+  const cy = size / 2;
+  const maxR = 80;
+
+  let gridSvg = "";
+  [0.33, 0.66, 1].forEach(scale => {
+    const pts = labels.map((_, i) => {
+      const angle = (Math.PI * 2 * i) / 5 - Math.PI / 2;
+      return `${cx + Math.cos(angle) * maxR * scale},${cy + Math.sin(angle) * maxR * scale}`;
+    }).join(" ");
+    gridSvg += `<polygon points="${pts}" fill="none" stroke="#d4d4d4" stroke-width="1"/>`;
+  });
+
+  const dataPts = labels.map((item, i) => {
+    const angle = (Math.PI * 2 * i) / 5 - Math.PI / 2;
+    const r = (scores[item.key] / 100) * maxR;
+    return `${cx + Math.cos(angle) * r},${cy + Math.sin(angle) * r}`;
+  }).join(" ");
+
+  const labelSvg = labels.map((item, i) => {
+    const angle = (Math.PI * 2 * i) / 5 - Math.PI / 2;
+    const lx = cx + Math.cos(angle) * (maxR + 24);
+    const ly = cy + Math.sin(angle) * (maxR + 18);
+    return `<text x="${lx}" y="${ly}" fill="#000000" font-size="11" font-family="Arial, sans-serif" text-anchor="middle" dominant-baseline="middle">${item.text}</text>`;
+  }).join("");
+
+  container.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${gridSvg}<polygon points="${dataPts}" fill="rgba(0,0,0,0.08)" stroke="#000000" stroke-width="1.5"/>${labelSvg}</svg>`;
+}
+
+function renderArchetype(scores) {
+  const sorted = Object.entries(scores).sort((a, b) => b[1] - a[1]);
+  const topCat = sorted[0][0];
+
+  const profiles = {
+    academic: { title: "学術・研究型 (Academic Focus)", desc: "抽象・学術語彙に強みがあります。" },
+    business: { title: "実務・戦略型 (Business & Operations)", desc: "実務・経済・メディア語彙に強みがあります。" },
+    literary: { title: "文芸・表現型 (Literary & Nuance)", desc: "情景描写や心理表現に強みがあります。" },
+    slang: { title: "口語・実践型 (Colloquial & Contemporary)", desc: "現代の会話・口語表現に強みがあります。" },
+    archaic: { title: "古典・歴史型 (Classical & Historical)", desc: "古典・古語表現の読解に適性があります。" }
+  };
+
+  const chosen = profiles[topCat] || profiles.academic;
+  state.archetypeTitle = chosen.title;
+  const tEl = document.getElementById("archetype-title");
+  const dEl = document.getElementById("archetype-desc");
+  if (tEl) tEl.textContent = chosen.title;
+  if (dEl) dEl.textContent = chosen.desc;
+}
+
+function renderAuthorSync(vocab, scores) {
+  if (typeof AUTHORS_DB === "undefined" || !Array.isArray(AUTHORS_DB) || AUTHORS_DB.length === 0) return;
+  const ranked = AUTHORS_DB.map(author => {
+    const ratio = Math.min(100, Math.round((vocab / author.targetVocab) * 92 + (scores[author.favCategory] || 50) * 0.08));
+    return { ...author, ratio };
+  }).sort((a, b) => b.ratio - a.ratio);
+
+  const top = ranked[0];
+  state.topAuthor = top;
+
+  const topContainer = document.getElementById("author-top-match");
+  const otherContainer = document.getElementById("author-other-list");
+
+  if (topContainer) {
+    topContainer.innerHTML = `
+      <div class="top-author-box">
+        <span class="top-author-tag">PRIMARY LITERARY MATCH</span>
+        <div class="top-author-header">
+          <span class="top-author-name">${top.name}</span>
+          <span class="top-author-pct">${top.ratio}%</span>
+        </div>
+        <div class="top-author-work">${top.work}</div>
+        <div class="top-author-bar"><div class="top-author-bar-fill" style="width:${top.ratio}%"></div></div>
+        <div class="top-author-note">${top.note}</div>
+      </div>
+    `;
+  }
+
+  if (otherContainer) {
+    otherContainer.innerHTML = "";
+    ranked.slice(1).forEach(author => {
+      const div = document.createElement("div");
+      div.className = "sync-item";
+      div.innerHTML = `
+        <div class="sync-top">
+          <span>${author.name} <small style="font-weight:400;">(${author.work})</small></span>
+          <span>${author.ratio}%</span>
+        </div>
+        <div class="sync-bar"><div class="sync-bar-fill" style="width:${author.ratio}%"></div></div>
+      `;
+      otherContainer.appendChild(div);
     });
-    scores[cat] = Math.round(weightedSum / weightTotal);
-  });
-  return scores;
-}
-
-function renderArchetype(catScores) {
-  const entries = Object.entries(catScores).sort((a, b) => b[1] - a[1]);
-  const topCat = entries[0][0];
-  const spread = entries[0][1] - entries[entries.length - 1][1];
-
-  let title = "Balanced Polymath（全領域バランス型）";
-  let desc = "日常・ビジネス・文学の語彙が偏りなく定着しており、初見のフランス語記事や評論にも柔軟に対応できます。";
-
-  if (spread < 12 && state.finalVocab >= 11000) {
-    title = "Lexical Sovereign（万能型・熟達者）";
-    desc = "全カテゴリで極めて高い水準に到達。フランス語の含意・比喩・専門用語まで射程に収めています。";
-  } else if (topCat === "academic") {
-    title = "Academic Architect（学術・抽象語彙特化型）";
-    desc = "ラテン語・ギリシャ語由来の抽象語彙や論文・評論表現に強く、知的な文脈で真価を発揮します。";
-  } else if (topCat === "business") {
-    title = "Corporate Strategist（実務・経済語彙特化型）";
-    desc = "交渉・金融・政策・メディア領域の語彙が豊富。ビジネス文書や国際ニュースの読解に優れます。";
-  } else if (topCat === "literary") {
-    title = "Literary Stylist（文学・修辞感覚型）";
-    desc = "情景描写や感情のグラデーションを捉える語彙が突出。小説やエッセイの機微を味わう力があります。";
-  } else if (topCat === "slang") {
-    title = "Street Decoder（口語・現代感覚型）";
-    desc = "生きた会話・SNS・現代カルチャーの語彙に強く、ネイティブのテンポに素早く順応します。";
-  } else if (topCat === "archaic") {
-    title = "Archive Antiquarian（古典・古語探求型）";
-    desc = "歴史的文脈や古典作品に現れる重厚な語彙を保持。独特の知的好奇心と射程を持っています。";
-  }
-
-  els.cefrBadge.textContent = getCefrLabel(state.finalVocab);
-  els.archetypeTitle.textContent = title;
-  els.archetypeDesc.textContent = desc;
-}
-
-function renderQualityAudit({ falseAlarmRateRaw, dPrime, verifyCorrect, verifyTotal, verifyAccuracy }) {
-  const rts = state.history.map((h) => h.rt).sort((a, b) => a - b);
-  const medianRt = rts.length ? rts[Math.floor(rts.length / 2)] : 0;
-  const tooFastCount = state.history.filter((h) => h.rt < CONFIG.fastRtMs).length;
-  const fastRatio = state.history.length ? tooFastCount / state.history.length : 0;
-
-  let grade = "A+";
-  let note = "擬似語トラップの回避・反応速度・意味検証のすべてが高水準で、推定値の信頼性は極めて高いです。";
-
-  if (falseAlarmRateRaw >= 0.35 || (verifyTotal > 0 && verifyAccuracy < 0.4)) {
-    grade = "C (要再検)";
-    note = "過大申告または推測回答が多く検出されたため、信号検出理論（d'）に基づく下方補正を強く適用しました。";
-  } else if (fastRatio >= 0.35) {
-    grade = "B- (高速回答)";
-    note = "反射的な連続回答が観測されました。次回は1秒ほど意味を思い浮かべてから回答すると精度が上がります。";
-  } else if (falseAlarmRateRaw >= 0.18 || dPrime < 1.2) {
-    grade = "B+ (補正適用)";
-    note = "一部の擬似語に反応したため、虚報率ペナルティを反映した保守的な推定値を表示しています。";
-  }
-
-  els.qualityBadge.textContent = `${grade} 信頼度`;
-  els.qualityNote.textContent = note;
-
-  const ciHalf = Math.round((state.ciHigh - state.ciLow) / 2);
-  els.metricCi.textContent = `±${ciHalf.toLocaleString()} words`;
-  els.metricSe.textContent = `SE = ${state.thetaSD.toFixed(2)} θ`;
-
-  els.metricTrap.textContent = `${Math.round((1 - falseAlarmRateRaw) * 100)}% 回避`;
-  els.metricDprime.textContent = `d' = ${dPrime.toFixed(2)} (FA ${Math.round(falseAlarmRateRaw * 100)}%)`;
-
-  if (verifyTotal > 0) {
-    els.metricVerify.textContent = `${verifyCorrect} / ${verifyTotal} 正解`;
-    const biasLabel = verifyAccuracy >= 0.67 ? "低め（誠実）" : "やや高め";
-    els.metricBias.textContent = `過信バイアス: ${biasLabel}`;
-  } else {
-    els.metricVerify.textContent = "対象なし";
-    els.metricBias.textContent = "過信バイアス: 未計測";
-  }
-
-  els.metricRt.textContent = `${(medianRt / 1000).toFixed(2)}s`;
-  els.metricSpeedFlag.textContent =
-    fastRatio >= 0.35 ? "高速回答リスクあり" : medianRt > CONFIG.slowRtMs ? "熟考型レンジ" : "正常レンジ";
-}
-
-function renderLevelHeatmap() {
-  els.levelHeatmap.innerHTML = "";
-  for (let lv = 1; lv <= 12; lv++) {
-    const items = state.history.filter((h) => !h.isPseudo && h.level === lv);
-    const yesCount = items.filter((i) => i.known).length;
-    const rate = items.length ? Math.round((yesCount / items.length) * 100) : null;
-
-    const cell = document.createElement("div");
-    cell.className = "heat-cell";
-    const alpha = rate === null ? 0.06 : 0.12 + (rate / 100) * 0.68;
-    cell.style.background =
-      rate === null
-        ? "rgba(255,255,255,0.03)"
-        : `linear-gradient(180deg, rgba(92,225,230,${alpha}), rgba(122,162,255,${alpha * 0.7}))`;
-
-    cell.innerHTML = `
-      <span class="lv">Lv.${lv}</span>
-      <strong class="rate">${rate === null ? "—" : `${rate}%`}</strong>
-      <span class="cnt">${items.length}問</span>
-    `;
-    els.levelHeatmap.appendChild(cell);
   }
 }
 
-function renderAuthors(catScores) {
-  els.authorsList.innerHTML = "";
-  AUTHORS_DB.forEach((author) => {
-    const vocabRatio = state.finalVocab / author.targetVocab;
-    const catBonus = ((catScores[author.favCategory] || 50) - 50) * 0.002;
-    const fitPct = Math.max(12, Math.min(99, Math.round((vocabRatio + catBonus) * 82)));
+function setupFogSimulator(vocab) {
+  if (typeof READING_PASSAGES === "undefined" || !Array.isArray(READING_PASSAGES) || READING_PASSAGES.length === 0) return;
+  const passageObj = READING_PASSAGES.find(p => vocab >= p.minVocab && vocab <= p.maxVocab) || READING_PASSAGES[0];
+  const slider = document.getElementById("vocab-boost-slider");
+  const boostVal = document.getElementById("boost-val");
+  const passageBox = document.getElementById("passage-box");
+  if (!slider || !passageBox) return;
 
-    const row = document.createElement("div");
-    row.className = "author-row";
-    row.innerHTML = `
-      <div class="author-meta">
-        <strong>${author.name}</strong>
-        <span>${author.work} · 目安 ${author.targetVocab.toLocaleString()}語</span>
-        <p>${author.note}</p>
-      </div>
-      <div class="author-fit">
-        <div class="fit-bar"><i style="width:${fitPct}%"></i></div>
-        <strong>${fitPct}%</strong>
-      </div>
-    `;
-    els.authorsList.appendChild(row);
-  });
-}
+  slider.value = 0;
+  if (boostVal) boostVal.textContent = "+0 語";
 
-function renderReadingSimulation(boostWords = 0) {
-  const effectiveVocab = state.finalVocab + boostWords;
-  els.boostVal.textContent = `+${boostWords.toLocaleString()} words`;
+  function renderPassage(boost) {
+    passageBox.innerHTML = passageObj.segments.map(seg => {
+      if (!seg.isFog) return `<span>${seg.text}</span>`;
+      const isCleared = boost >= seg.boostNeeded;
+      return isCleared
+        ? `<span class="fog-word cleared">${seg.text}<span class="fog-gloss">(${seg.meaning})</span></span>`
+        : `<span class="fog-word" title="スライダーを +${seg.boostNeeded}語 以上にすると表示されます">${seg.text}</span>`;
+    }).join("");
+  }
 
-  const passage =
-    READING_PASSAGES.find((p) => effectiveVocab <= p.maxVocab) ||
-    READING_PASSAGES[READING_PASSAGES.length - 1];
-
-  els.readingPassage.innerHTML = passage.segments
-    .map((seg) => {
-      if (!seg.isFog) return escapeHtml(seg.text);
-      const unlocked = effectiveVocab >= state.finalVocab + seg.boostNeeded;
-      if (unlocked) {
-        return `<span class="fog-clear" title="意味: ${escapeHtml(seg.meaning)}">${escapeHtml(seg.text)}</span>`;
-      }
-      const needMore = Math.max(500, seg.boostNeeded - boostWords);
-      return `<span class="fog-word" title="あと約+${needMore}語で理解圏">+${seg.boostNeeded}語で解放 · ${escapeHtml(seg.text)}</span>`;
-    })
-    .join("");
+  renderPassage(0);
+  slider.oninput = (e) => {
+    const val = Number(e.target.value);
+    if (boostVal) boostVal.textContent = `+${val.toLocaleString()} 語`;
+    renderPassage(val);
+  };
 }
 
 function renderWeakWords() {
-  const candidates = state.history
-    .filter((h) => !h.isPseudo && !h.known)
-    .sort((a, b) => Math.abs(a.b - state.thetaMean) - Math.abs(b.b - state.thetaMean))
-    .slice(0, 8);
+  const listEl = document.getElementById("weak-words-list");
+  if (!listEl) return;
+  listEl.innerHTML = "";
 
-  els.weakWordsList.innerHTML = "";
-  if (candidates.length === 0) {
-    els.weakWordsList.innerHTML = `<p class="hint-text">境界ゾーンの未習得語は検出されませんでした。</p>`;
+  const uniqueMap = new Map();
+  state.weakWords.sort((a, b) => (a.priority || 9) - (b.priority || 9)).forEach(w => {
+    if (!uniqueMap.has(w.word)) uniqueMap.set(w.word, w);
+  });
+
+  const items = Array.from(uniqueMap.values()).slice(0, 12);
+  if (items.length === 0) {
+    listEl.innerHTML = `<p style="color:#000000;font-size:0.88rem;">該当する境界線ワードは検出されませんでした。</p>`;
     return;
   }
 
-  candidates.forEach((item) => {
-    const card = document.createElement("div");
-    card.className = "weak-card";
-    card.innerHTML = `
-      <div class="weak-top">
-        <strong>${escapeHtml(item.word)}</strong>
-        <span>Lv.${item.level}</span>
+  items.forEach(item => {
+    const div = document.createElement("div");
+    div.className = item.isIllusion ? "weak-item illusion" : "weak-item";
+    div.innerHTML = `
+      <div class="weak-item-top">
+        <span class="weak-word">${item.word}</span>
+        <span class="weak-tag">${item.reason}</span>
       </div>
-      <p>${escapeHtml(item.meaning || `${CATEGORY_META[item.category]?.label || ""}領域の語彙`)}</p>
+      <div class="weak-meaning">${item.meaning || "(未登録)"}</div>
     `;
-    els.weakWordsList.appendChild(card);
+    listEl.appendChild(div);
   });
 }
 
-function drawRadarChart(catScores) {
-  const canvas = els.radarCanvas;
-  const ctx = canvas.getContext("2d");
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
-
-  const cx = w / 2;
-  const cy = h / 2 + 8;
-  const radius = Math.min(w, h) * 0.34;
-  const keys = Object.keys(CATEGORY_META);
-  const n = keys.length;
-
-  ctx.strokeStyle = "rgba(255,255,255,0.12)";
-  ctx.lineWidth = 1;
-  for (let ring = 1; ring <= 4; ring++) {
-    const r = (radius * ring) / 4;
-    ctx.beginPath();
-    for (let i = 0; i < n; i++) {
-      const angle = (Math.PI * 2 * i) / n - Math.PI / 2;
-      const x = cx + Math.cos(angle) * r;
-      const y = cy + Math.sin(angle) * r;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    ctx.stroke();
+function exportAnkiCsv() {
+  const uniqueMap = new Map();
+  state.weakWords.forEach(w => {
+    if (!uniqueMap.has(w.word)) uniqueMap.set(w.word, w);
+  });
+  const items = Array.from(uniqueMap.values());
+  if (items.length === 0) {
+    alert("エクスポートする単語がありません。");
+    return;
   }
 
-  ctx.fillStyle = "rgba(238,242,255,0.85)";
-  ctx.font = "12px sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-
-  const pts = [];
-  keys.forEach((k, i) => {
-    const angle = (Math.PI * 2 * i) / n - Math.PI / 2;
-    const lx = cx + Math.cos(angle) * (radius + 32);
-    const ly = cy + Math.sin(angle) * (radius + 24);
-    ctx.fillText(CATEGORY_META[k].label, lx, ly);
-
-    const val = Math.max(8, Math.min(100, catScores[k] || 50)) / 100;
-    pts.push({
-      x: cx + Math.cos(angle) * radius * val,
-      y: cy + Math.sin(angle) * radius * val
-    });
+  const rows = [["Word", "Meaning", "Example", "Tag"]];
+  items.forEach(i => {
+    rows.push([
+      `"${i.word}"`,
+      `"${i.meaning || ""}"`,
+      `"${i.example || ""}"`,
+      `"LexicalXRay_FR_${i.category}_${i.isIllusion ? "Verification" : "Target"}"`
+    ]);
   });
 
-  ctx.beginPath();
-  pts.forEach((p, idx) => {
-    if (idx === 0) ctx.moveTo(p.x, p.y);
-    else ctx.lineTo(p.x, p.y);
-  });
-  ctx.closePath();
-  ctx.fillStyle = "rgba(92,225,230,0.28)";
-  ctx.fill();
-  ctx.strokeStyle = "#5ce1e6";
-  ctx.lineWidth = 2;
-  ctx.stroke();
-}
-
-function drawConvergenceCurve() {
-  const canvas = els.curveCanvas;
-  const ctx = canvas.getContext("2d");
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
-
-  const data = state.thetaHistory;
-  if (!data.length) return;
-
-  const pad = { l: 42, r: 18, t: 18, b: 32 };
-  const plotW = w - pad.l - pad.r;
-  const plotH = h - pad.t - pad.b;
-
-  const mapX = (idx) => pad.l + (idx / Math.max(1, data.length - 1)) * plotW;
-  const mapY = (theta) => {
-    const clamped = Math.max(-3.5, Math.min(3.5, theta));
-    return pad.t + ((3.5 - clamped) / 7) * plotH;
-  };
-
-  ctx.strokeStyle = "rgba(255,255,255,0.1)";
-  ctx.lineWidth = 1;
-  [-2, 0, 2].forEach((t) => {
-    const y = mapY(t);
-    ctx.beginPath();
-    ctx.moveTo(pad.l, y);
-    ctx.lineTo(w - pad.r, y);
-    ctx.stroke();
-    ctx.fillStyle = "rgba(155,166,200,0.8)";
-    ctx.font = "11px sans-serif";
-    ctx.fillText(`θ=${t > 0 ? "+" : ""}${t}`, 6, y + 4);
-  });
-
-  ctx.beginPath();
-  data.forEach((d, i) => {
-    const x = mapX(i);
-    const y = mapY(d.theta + d.se);
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  for (let i = data.length - 1; i >= 0; i--) {
-    const d = data[i];
-    const x = mapX(i);
-    const y = mapY(d.theta - d.se);
-    ctx.lineTo(x, y);
-  }
-  ctx.closePath();
-  ctx.fillStyle = "rgba(122,162,255,0.18)";
-  ctx.fill();
-
-  ctx.beginPath();
-  data.forEach((d, i) => {
-    const x = mapX(i);
-    const y = mapY(d.theta);
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.strokeStyle = "#5ce1e6";
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-}
-
-function renderResults(auditStats) {
-  els.finalVocab.textContent = state.finalVocab.toLocaleString();
-  els.vocabCiText.textContent = `95%信頼区間: ${state.ciLow.toLocaleString()} 〜 ${state.ciHigh.toLocaleString()} words`;
-
-  const lemmaVocab = Math.round((state.finalVocab * 1.55) / 100) * 100;
-  els.vocabLemmaText.textContent = `辞書見出し語（Lemma）換算: 約 ${lemmaVocab.toLocaleString()} words`;
-
-  const catScores = computeCategoryScores();
-  renderArchetype(catScores);
-  renderQualityAudit(auditStats);
-  drawRadarChart(catScores);
-  drawConvergenceCurve();
-  renderLevelHeatmap();
-  renderAuthors(catScores);
-
-  els.boostSlider.value = 0;
-  renderReadingSimulation(0);
-  renderWeakWords();
-}
-
-function buildShareText() {
-  return [
-    `【LEXICAL X-RAY フランス語語彙サイズ診断】`,
-    `推定語彙: ${state.finalVocab.toLocaleString()} words（95%CI: ${state.ciLow.toLocaleString()}〜${state.ciHigh.toLocaleString()}）`,
-    `判定: ${els.cefrBadge.textContent} / ${els.archetypeTitle.textContent}`,
-    `監査: ${els.qualityBadge.textContent} · ${els.metricTrap.textContent}`,
-    `#LEXICALXRAY #フランス語学習 #語彙力診断`
-  ].join("\n");
-}
-
-function downloadCsv() {
-  const headers = ["qNum", "word", "isPseudo", "category", "level", "b", "known", "rt_ms", "thetaAfter", "seAfter"];
-  const rows = state.history.map((h) => [
-    h.qNum,
-    `"${h.word}"`,
-    h.isPseudo ? 1 : 0,
-    h.category,
-    h.level,
-    h.b,
-    h.known ? 1 : 0,
-    h.rt,
-    h.thetaAfter.toFixed(3),
-    h.seAfter.toFixed(3)
-  ]);
-  const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
-  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+  const csvContent = "\uFEFF" + rows.map(r => r.join(",")).join("\n");
+  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -833,44 +691,28 @@ function downloadCsv() {
   URL.revokeObjectURL(url);
 }
 
-function saveShareCardImage() {
-  const canvas = els.shareCanvas;
+function downloadCertificatePng() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1200;
+  canvas.height = 675;
   const ctx = canvas.getContext("2d");
 
-  const grad = ctx.createLinearGradient(0, 0, 1200, 630);
-  grad.addColorStop(0, "#070913");
-  grad.addColorStop(0.55, "#111936");
-  grad.addColorStop(1, "#090d1c");
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 1200, 630);
-
-  ctx.strokeStyle = "rgba(92,225,230,0.35)";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, 1200, 675);
+  ctx.strokeStyle = "#000000";
   ctx.lineWidth = 2;
-  ctx.strokeRect(36, 36, 1128, 558);
+  ctx.strokeRect(28, 28, 1144, 619);
 
-  ctx.fillStyle = "#5ce1e6";
-  ctx.font = "700 22px sans-serif";
-  ctx.fillText("LEXICAL X-RAY · FRENCH IRT DIAGNOSTIC REPORT", 76, 102);
+  ctx.fillStyle = "#000000";
+  ctx.font = "bold 20px Arial, sans-serif";
+  ctx.fillText("LEXICAL X-RAY  |  FRENCH CERTIFICATE OF LEXICAL RANGE", 68, 84);
 
-  ctx.fillStyle = "#eef2ff";
-  ctx.font = "800 92px sans-serif";
-  ctx.fillText(`${state.finalVocab.toLocaleString()} words`, 76, 225);
+  ctx.font = "bold 76px Arial, sans-serif";
+  ctx.fillText(`${state.finalVocab.toLocaleString()} 語族`, 68, 220);
 
-  ctx.fillStyle = "#9ba6c8";
-  ctx.font = "500 28px sans-serif";
-  ctx.fillText(`95% CI: ${state.ciLow.toLocaleString()} - ${state.ciHigh.toLocaleString()}   |   ${els.cefrBadge.textContent}`, 76, 282);
-
-  ctx.fillStyle = "#eef2ff";
-  ctx.font = "700 36px sans-serif";
-  ctx.fillText(els.archetypeTitle.textContent, 76, 372);
-
-  ctx.fillStyle = "#7aa2ff";
-  ctx.font = "600 26px sans-serif";
-  ctx.fillText(`${els.qualityBadge.textContent}  ·  ${els.metricTrap.textContent}  ·  ${els.metricVerify.textContent}`, 76, 435);
-
-  ctx.fillStyle = "#9ba6c8";
-  ctx.font = "500 22px sans-serif";
-  ctx.fillText("2PL Bayesian IRT + Signal Detection Theory (d') + RT Audit", 76, 540);
+  ctx.font = "20px Arial, sans-serif";
+  ctx.fillText(`95% CI: ${state.ciLow.toLocaleString()} - ${state.ciHigh.toLocaleString()}   |   ${getCefrLabel(state.finalVocab)}`, 68, 285);
+  ctx.fillText(`Reliability: ${state.reliability}%   |   Avg RT: ${state.avgRtSec}s   |   d': ${state.dPrime}`, 68, 335);
 
   const link = document.createElement("a");
   link.download = `lexical_xray_fr_certificate_${state.finalVocab}.png`;
@@ -878,41 +720,31 @@ function saveShareCardImage() {
   link.click();
 }
 
-function escapeHtml(str) {
-  return String(str)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
+document.getElementById("btn-start")?.addEventListener("click", startTest);
+document.getElementById("btn-retry")?.addEventListener("click", startTest);
+document.getElementById("btn-unknown")?.addEventListener("click", () => handleAnswer(false));
+document.getElementById("btn-know")?.addEventListener("click", () => handleAnswer(true));
+document.getElementById("btn-verify-unsure")?.addEventListener("click", () => handleVerifyAnswer(false, true));
+document.getElementById("btn-export-csv")?.addEventListener("click", exportAnkiCsv);
+document.getElementById("btn-download-cert")?.addEventListener("click", downloadCertificatePng);
 
-// イベント登録
-els.btnStart.addEventListener("click", startTest);
-els.btnYes.addEventListener("click", () => recordAnswer(true));
-els.btnNo.addEventListener("click", () => recordAnswer(false));
-els.btnUndo.addEventListener("click", undoLastAnswer);
-els.btnRetry.addEventListener("click", startTest);
-els.btnDownloadCsv.addEventListener("click", downloadCsv);
-els.btnSaveImage.addEventListener("click", saveShareCardImage);
-
-els.btnCopyShare.addEventListener("click", async () => {
-  const text = buildShareText();
-  try {
-    await navigator.clipboard.writeText(text);
-    els.btnCopyShare.textContent = "コピー完了！";
-    setTimeout(() => (els.btnCopyShare.textContent = "結果をコピー"), 1800);
-  } catch {
-    alert(text);
-  }
+document.getElementById("link-methodology")?.addEventListener("click", () => {
+  const details = document.getElementById("methodology-details");
+  if (details) details.open = true;
 });
 
-els.boostSlider.addEventListener("input", (e) => {
-  renderReadingSimulation(Number(e.target.value));
+document.getElementById("btn-share")?.addEventListener("click", () => {
+  const archetype = document.getElementById("archetype-title")?.textContent || "";
+  const text = `【LEXICAL X-RAY フランス語語彙サイズ診断】\n推定語彙数: ${state.finalVocab.toLocaleString()}語族 (95%信頼区間: ${state.ciLow.toLocaleString()}〜${state.ciHigh.toLocaleString()}語)\n判定: ${getCefrLabel(state.finalVocab)}\n傾向: ${archetype}\n#LexicalXRay #フランス語学習`;
+  navigator.clipboard.writeText(text).then(() => alert("診断結果をクリップボードにコピーしました。"));
 });
 
 document.addEventListener("keydown", (e) => {
-  if (!views.test.classList.contains("active")) return;
-  if (!els.cardVerify.classList.contains("hidden")) return;
-  if (e.key === "ArrowRight") recordAnswer(true);
-  if (e.key === "ArrowLeft") recordAnswer(false);
+  if (screens.intro?.classList.contains("active") && e.code === "Space") {
+    e.preventDefault();
+    startTest();
+  } else if (screens.test?.classList.contains("active")) {
+    if (e.key === "ArrowLeft" || e.key.toLowerCase() === "a") handleAnswer(false);
+    else if (e.key === "ArrowRight" || e.key.toLowerCase() === "d") handleAnswer(true);
+  }
 });
